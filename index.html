@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>ตารางนัดลูกค้า</title>
+<style>
+*{box-sizing:border-box}body{font-family:Tahoma,sans-serif;margin:0;background:#f4f5f7;color:#222}
+nav{display:flex;gap:6px;flex-wrap:wrap;background:#333;padding:10px}
+main{max-width:1100px;margin:auto;padding:10px}
+button,.btn{background:#1F4E79;color:#fff;border:0;border-radius:6px;padding:9px 12px;font:inherit;text-decoration:none;cursor:pointer;display:inline-block}
+.card{background:#fff;border-radius:8px;padding:12px;margin-bottom:10px;box-shadow:0 1px 3px #0002}
+input,select,textarea{width:100%;padding:10px;font:16px Tahoma,sans-serif;border:1px solid #bbb;border-radius:6px}
+label{display:block;margin-top:10px;font-weight:bold}
+.cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px}
+.cal>div{background:#fff;min-height:90px;padding:3px;font-size:12px}.cal>.wd{min-height:0;background:#333;color:#fff;text-align:center}.cal>.today{background:#FFE4B5}
+.ev{display:block;width:100%;text-align:left;border-radius:4px;padding:2px 3px;margin-top:3px;font-size:inherit;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.bar{display:flex;justify-content:space-between;align-items:center}.red{color:#b00020;font-weight:bold}.del{background:#b00020}.note{font-size:13px;color:#555}
+@media(max-width:600px){main{padding:5px}.cal>div{min-height:64px;font-size:10px;padding:2px}}
+#picker{width:min(700px,96vw);border:0;border-radius:10px;padding:10px}
+#mapwrap{position:relative;height:60vh}#map{height:100%}
+#pin{position:absolute;left:50%;top:50%;transform:translate(-50%,-92%);font-size:36px;pointer-events:none;z-index:1000}
+#shots{width:min(700px,96vw);border:0;border-radius:10px;padding:10px}#shots img{display:block;width:100%;border:1px solid #ccc}
+</style>
+</head>
+<body>
+<nav><button data-go="cal">ปฏิทิน</button><button data-go="list">รายการนัด</button><button data-go="add">+ เพิ่มนัด</button><button data-go="data" style="margin-left:auto">Admin</button></nav>
+<main id="app">กรุณาเปิดใช้ JavaScript</main>
+<script>
+// ===== ตั้งค่า =====
+const GOOGLE_MAPS_KEY=''; // วาง Google Maps API key ตรงนี้ (ถ้าเว้นว่างจะใช้แผนที่ OpenStreetMap)
+// รายการใน dropdown แก้/เพิ่มได้
+const ITEMS={
+  oil:['น้ำมันปี๊บ'],
+  meat:['มันเปลว','มันหมูแข็ง','มันขั้วไส้','มันไก่'],
+  stay:['บ้าน','คอนโด']
+};
+const KEY='crm_appt_v1';
+const TYPES={oil:['น้ำมัน','#1F4E79','#DDEBF7'],meat:['เนื้อ','#8B1E1E','#FBE0E0'],stay:['ที่พัก','#2E6B3A','#E2F0D9']};
+const STATUS=['นัดแล้ว','เลื่อนนัด','เสร็จแล้ว','ยกเลิก'];
+const FIELDS=[['name','ชื่อลูกค้า','text'],['phone','เบอร์โทร','tel'],['line','LINE ID','text'],['item','สินค้า / ประเภทห้อง','select'],['qty','ปริมาณ (แกลลอน / กก. / สัญญา(ปี))','text'],['checkin','วันเข้าพัก (เฉพาะที่พัก)','date'],['location','Location (ลิงก์ Google Maps หรือพิกัด)','text'],['adate','วันนัด','date'],['atime','เวลานัด','time']];
+const app=document.getElementById('app');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const pad=n=>String(n).padStart(2,'0');
+const iso=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+const thdate=s=>s?s.split('-').reverse().join('/'):'';
+function clean(r){
+  const o={id:String(r.id||Date.now()+Math.random().toString(36).slice(2))};
+  for(const k of ['name','phone','line','item','qty','checkin','checkout','location','adate','atime','note'])o[k]=String(r[k]??'').trim();
+  o.type=Object.hasOwn(TYPES,r.type)?r.type:'oil'; o.status=STATUS.includes(r.status)?r.status:STATUS[0];
+  if(!/^\d{4}-\d\d-\d\d$/.test(o.adate))o.adate='';
+  if(!/^\d\d:\d\d/.test(o.atime))o.atime='';
+  return o;
+}
+let rows=[],broken=false;
+function load(){try{rows=JSON.parse(localStorage.getItem(KEY)||'[]').map(clean);broken=false}catch(e){broken=true}}
+function save(next){
+  if(broken){alert('อ่านข้อมูลเดิมไม่ได้ จึงไม่บันทึกทับ');return false}
+  try{localStorage.setItem(KEY,JSON.stringify(next));rows=next;return true}
+  catch(e){alert('บันทึกไม่สำเร็จ เบราว์เซอร์ไม่อนุญาตหรือพื้นที่เต็ม');return false}
+}
+const open_=r=>!['เสร็จแล้ว','ยกเลิก'].includes(r.status);
+const sorted=()=>[...rows].sort((a,b)=>(a.adate+a.atime).localeCompare(b.adate+b.atime));
+function alertText(r){
+  if(!open_(r)||!r.adate)return '';
+  const now=new Date(),days=Math.round((Date.parse(r.adate)-Date.parse(iso(now)))/864e5);
+  if(days<0)return 'เลยกำหนด';
+  if(days===0)return r.atime&&r.atime<pad(now.getHours())+':'+pad(now.getMinutes())?'เลยเวลานัด':'วันนี้';
+  return days<=3?'อีก '+days+' วัน':'';
+}
+const mapUrl=l=>/^https?:\/\//i.test(l)?l:'https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(l);
+function calUrl(r){
+  const s=new Date(r.adate+'T'+(r.atime||'09:00')),e=new Date(+s+36e5);
+  const f=d=>iso(d).replace(/-/g,'')+'T'+pad(d.getHours())+pad(d.getMinutes())+'00';
+  return 'https://calendar.google.com/calendar/render?'+new URLSearchParams({action:'TEMPLATE',ctz:'Asia/Bangkok',text:'นัดลูกค้า'+TYPES[r.type][0]+': '+r.name,dates:f(s)+'/'+f(e)});
+}
+const itemLabel=t=>t==='stay'?'ประเภทห้อง':'สินค้า';
+function itemOptions(type,cur){
+  const list=cur&&!ITEMS[type].includes(cur)?[...ITEMS[type],cur]:ITEMS[type];
+  return '<option value="">-- เลือก --</option>'+list.map(x=>`<option value="${esc(x)}" ${x===cur?'selected':''}>${esc(x)}</option>`).join('');
+}
+let view='cal',month=new Date(new Date().getFullYear(),new Date().getMonth(),1),filter='',showAll=false,editId=null;
+function render(){
+  const due=rows.filter(r=>['เลยกำหนด','เลยเวลานัด','วันนี้'].includes(alertText(r))).length;
+  let h=broken?'<div class="card red">อ่านข้อมูลในเบราว์เซอร์ไม่ได้</div>':'';
+  if(due&&view!=='edit')h+=`<div class="card red">แจ้งเตือน: มีนัดวันนี้หรือเลยกำหนด ${due} รายการ</div>`;
+  if(view==='cal'){
+    const y=month.getFullYear(),m=month.getMonth();
+    h+=`<div class="bar"><button data-month="-1">‹</button><h2>${month.toLocaleDateString('th-TH-u-ca-gregory',{month:'long',year:'numeric'})}</h2><button data-month="1">›</button></div><div class="cal">`;
+    h+=['อา','จ','อ','พ','พฤ','ศ','ส'].map(d=>`<div class="wd">${d}</div>`).join('')+'<div></div>'.repeat(month.getDay());
+    for(let d=1;d<=new Date(y,m+1,0).getDate();d++){
+      const date=iso(new Date(y,m,d));
+      h+=`<div class="${date===iso(new Date())?'today':''}"><b>${d}</b>`+sorted().filter(r=>r.adate===date&&open_(r)).map(r=>`<button class="ev" data-edit="${esc(r.id)}" style="background:${TYPES[r.type][2]};color:${TYPES[r.type][1]}">${esc(r.atime+' '+r.name)}</button>`).join('')+'</div>';
+    }
+    h+='</div>';
+  }else if(view==='list'){
+    h+=`<div class="card"><select id="filter"><option value="">ทุกประเภท</option>${Object.entries(TYPES).map(([k,t])=>`<option value="${k}" ${filter===k?'selected':''}>${t[0]}</option>`).join('')}</select><label><input type="checkbox" id="all" style="width:auto" ${showAll?'checked':''}> รวมที่เสร็จ/ยกเลิก</label><p><button type="button" data-jpg>Save</button> <button type="button" data-xlsx>Excel</button></p></div>`;
+    const list=sorted().filter(r=>(showAll||open_(r))&&(!filter||r.type===filter));
+    h+=list.map(r=>`<div class="card" style="border-left:6px solid ${TYPES[r.type][1]}"><b>${esc(thdate(r.adate)+' '+r.atime)}</b> · ${TYPES[r.type][0]} <span class="red">${alertText(r)}</span><br><b>${esc(r.name)}</b> · ${r.status}<br>${r.phone?`โทร <a href="tel:${esc(r.phone.replace(/[^\d+]/g,''))}">${esc(r.phone)}</a> `:''}${r.line?'LINE '+esc(r.line):''}<br>${esc(r.item+' '+r.qty)}${r.checkin?' · เข้าพัก '+esc(thdate(r.checkin)):''}<br>${esc(r.note)}<p><button data-edit="${esc(r.id)}">แก้ไข</button> ${r.location?`<a class="btn" target="_blank" rel="noopener noreferrer" href="${esc(mapUrl(r.location))}">แผนที่</a> `:''}${r.adate&&open_(r)?`<a class="btn" target="_blank" rel="noopener noreferrer" href="${esc(calUrl(r))}">+ ปฏิทินมือถือ</a>`:''}</p></div>`).join('')||'<div class="card">ยังไม่มีรายการ</div>';
+  }else if(view==='edit'){
+    const r=rows.find(x=>x.id===editId)||{type:'oil',status:STATUS[0]};
+    h+=`<form class="card" id="form"><h2>${editId?'แก้ไขนัด':'เพิ่มนัดใหม่'}</h2><label>ประเภทลูกค้า</label><select name="type">${Object.entries(TYPES).map(([k,t])=>`<option value="${k}" ${r.type===k?'selected':''}>${t[0]}</option>`).join('')}</select>`;
+    const input=([k,l,t])=>`<label>${l}</label><input name="${k}" type="${t}" value="${esc(r[k])}" ${k==='name'||k==='adate'?'required':''}>`;
+    h+=FIELDS.map(f=>{
+      const k=f[0];
+      if(k==='item')return `<label id="itemLabel">${itemLabel(r.type)}</label><select name="item">${itemOptions(r.type,r.item)}</select>`;
+      if(k==='checkin')return `<fieldset id="stay" style="border:0;padding:0;margin:0" ${r.type==='stay'?'':'hidden disabled'}>`+input(f)+'</fieldset>';
+      if(k==='location')return input(f)+'<p><button type="button" id="pick">+ ปักหมุดบนแผนที่</button></p>';
+      return input(f);
+    }).join('');
+    h+=`<label>สถานะ</label><select name="status">${STATUS.map(s=>`<option ${r.status===s?'selected':''}>${s}</option>`).join('')}</select><label>หมายเหตุ</label><textarea name="note" rows="3">${esc(r.note)}</textarea><p><button>บันทึก</button> ${editId?'<button type="button" class="del" data-del>ลบรายการ</button>':''}</p></form>`;
+  }else{
+    h+=`<div class="card"><h2>สำรองและย้ายข้อมูล</h2><p class="note">ข้อมูลเก็บในเบราว์เซอร์ของเครื่องนี้เท่านั้น ควรสำรองเป็นประจำ ไฟล์สำรองมีข้อมูลลูกค้า ห้ามอัปขึ้นโฮสต์หรือส่งให้คนที่ไม่เกี่ยวข้อง</p><p><button data-export>ดาวน์โหลดไฟล์สำรอง</button></p><label>นำเข้าไฟล์สำรอง (.json) — รายการรหัสเดียวกันจะถูกแทนที่</label><input type="file" id="import" accept=".json"></div>`;
+  }
+  app.innerHTML=h;
+}
+// ----- บันทึกรายการเป็นรูป JPEG -----
+function wrap(ctx,text,width){
+  const parts=window.Intl&&Intl.Segmenter?[...new Intl.Segmenter('th').segment(text)].map(x=>x.segment):text.match(/.[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]*/gu)||[];
+  const out=[];let line='';
+  for(const w of parts){
+    if(line&&ctx.measureText(line+w).width>width){out.push(line);line=''}
+    for(const ch of w.match(/.[\u0E31\u0E33-\u0E3A\u0E47-\u0E4E]*/gsu)||[]){
+      if(line&&ctx.measureText(line+ch).width>width){out.push(line);line=''}
+      line+=ch;
+    }
+  }
+  if(line)out.push(line);
+  return out;
+}
+async function saveJpg(){
+  const all=sorted();
+  if(!all.length)return alert('ยังไม่มีรายการ');
+  const images=[],W=1080,PER=20,pages=Math.ceil(all.length/PER),probe=document.createElement('canvas').getContext('2d');
+  const font=b=>(b?'bold ':'')+'30px Tahoma, sans-serif';
+  for(let p=0;p<pages;p++){
+    const cards=all.slice(p*PER,(p+1)*PER).map(r=>{
+      const lines=[];
+      const add=(t,b,color)=>{if(!t)return;probe.font=font(b);for(const part of t.split('\n'))for(const x of wrap(probe,part,W-130))lines.push([x,b,color||'#222'])};
+      add(thdate(r.adate)+' '+r.atime+'  ·  '+TYPES[r.type][0],true,TYPES[r.type][1]);
+      add(r.name+'  ·  '+r.status,true);
+      add([r.phone&&'โทร '+r.phone,r.line&&'LINE '+r.line].filter(Boolean).join('  ·  '));
+      add([(r.item+' '+r.qty).trim(),r.checkin&&'เข้าพัก '+thdate(r.checkin)].filter(Boolean).join('  ·  '));
+      add(r.location&&'ตำแหน่ง: '+r.location);
+      add(r.note&&'หมายเหตุ: '+r.note);
+      return {color:TYPES[r.type][1],lines,h:lines.length*44+32};
+    });
+    const c=document.createElement('canvas');c.width=W;c.height=130+cards.reduce((n,x)=>n+x.h+16,0);
+    const g=c.getContext('2d');
+    g.fillStyle='#f4f5f7';g.fillRect(0,0,W,c.height);g.textBaseline='top';
+    g.fillStyle='#222';g.font='bold 40px Tahoma, sans-serif';g.fillText('รายการนัดลูกค้า',30,28);
+    g.font=font(false);g.fillText('ทั้งหมด '+all.length+' รายการ · บันทึกเมื่อ '+thdate(iso(new Date()))+(pages>1?' · รูปที่ '+(p+1)+'/'+pages:''),30,80);
+    let y=130;
+    for(const x of cards){
+      g.fillStyle='#fff';g.fillRect(30,y,W-60,x.h);g.fillStyle=x.color;g.fillRect(30,y,10,x.h);
+      x.lines.forEach(([t,b,color],i)=>{g.font=font(b);g.fillStyle=color;g.fillText(t,60,y+20+i*44)});
+      y+=x.h+16;
+    }
+    images.push({url:c.toDataURL('image/jpeg',0.92),name:'appointments-'+iso(new Date())+(pages>1?'-'+(p+1):'')+'.jpg'});
+  }
+  showImages(images);
+}
+// แสดงรูปบนหน้าจอ เพราะเบราว์เซอร์ในแอป LINE มักดาวน์โหลดไฟล์โดยตรงไม่ได้
+function showImages(images){
+  const box=document.createElement('dialog');box.id='shots';
+  box.innerHTML='<p><b>บนมือถือ: แตะรูปค้างไว้ แล้วเลือกบันทึกรูปภาพ</b></p><button type="button" class="del">ปิด</button>';
+  box.querySelector('button').onclick=()=>box.close();
+  box.addEventListener('close',()=>box.remove());
+  for(const {url,name} of images){
+    const img=new Image();img.src=url;img.alt=name;
+    const bar=document.createElement('p'),dl=document.createElement('a');
+    dl.className='btn';dl.href=url;dl.download=name;dl.textContent='ดาวน์โหลด';bar.append(dl);
+    const bytes=Uint8Array.from(atob(url.split(',')[1]),ch=>ch.charCodeAt(0));
+    const file=new File([bytes],name,{type:'image/jpeg'});
+    if(navigator.canShare&&navigator.canShare({files:[file]})){
+      const sh=document.createElement('button');sh.type='button';sh.textContent='แชร์';
+      sh.onclick=()=>navigator.share({files:[file]}).catch(e=>{if(e.name!=='AbortError')alert('แชร์ไม่ได้ ให้แตะรูปค้างไว้แทน')});
+      bar.append(' ',sh);
+    }
+    box.append(img,bar);
+  }
+  document.body.append(box);box.showModal();
+}
+// ----- Export เป็น Excel (.xlsx) -----
+const CRC=Array.from({length:256},(_,n)=>{for(let k=0;k<8;k++)n=n&1?0xEDB88320^(n>>>1):n>>>1;return n>>>0});
+function zip(files){
+  const enc=new TextEncoder(),parts=[],dir=[];let offset=0;
+  const head=list=>{const v=new DataView(new ArrayBuffer(list.reduce((n,x)=>n+x[0],0)));let p=0;for(const [len,val] of list){len===2?v.setUint16(p,val,true):v.setUint32(p,val,true);p+=len}return new Uint8Array(v.buffer)};
+  for(const [name,text] of files){
+    const n=enc.encode(name),d=enc.encode(text);let c=~0;for(const x of d)c=CRC[(c^x)&255]^(c>>>8);c=~c>>>0;
+    const common=[[2,20],[2,0x800],[2,0],[2,0],[2,33],[4,c],[4,d.length],[4,d.length],[2,n.length],[2,0]];
+    const local=head([[4,0x04034b50],...common]);
+    dir.push(head([[4,0x02014b50],[2,20],...common,[2,0],[2,0],[2,0],[4,0],[4,offset]]),n);
+    parts.push(local,n,d);offset+=local.length+n.length+d.length;
+  }
+  const size=dir.reduce((n,x)=>n+x.length,0),end=head([[4,0x06054b50],[2,0],[2,0],[2,files.length],[2,files.length],[4,size],[4,offset],[2,0]]);
+  return new Blob([...parts,...dir,end],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+}
+function saveXlsx(){
+  const all=sorted();
+  if(!all.length)return alert('ยังไม่มีรายการ');
+  const xml=t=>String(t).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g,'').replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+  const text=(t,st=3)=>`<c t="inlineStr" s="${st}"><is><t xml:space="preserve">${xml(t)}</t></is></c>`;
+  const date=d=>d?`<c s="2"><v>${Date.parse(d)/864e5+25569}</v></c>`:text('');
+  const cols=[['วันนัด',13],['เวลา',8],['ประเภทลูกค้า',13],['ชื่อลูกค้า',24],['เบอร์โทร',15],['LINE ID',15],['สินค้า / ประเภทห้อง',20],['ปริมาณ',12],['วันเข้าพัก',13],['Location',34],['สถานะ',12],['หมายเหตุ',34]];
+  const data=all.map(r=>'<row>'+date(r.adate)+text(r.atime)+text(TYPES[r.type][0])+[r.name,r.phone,r.line,r.item,r.qty].map(x=>text(x)).join('')+date(r.checkin)+[r.location,r.status,r.note].map(x=>text(x)).join('')+'</row>').join('');
+  const ns='xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"',rel='http://schemas.openxmlformats.org/officeDocument/2006/relationships',ct='application/vnd.openxmlformats-officedocument.spreadsheetml.';
+  const sheet=`<worksheet ${ns}><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>${cols.map((c,i)=>`<col min="${i+1}" max="${i+1}" width="${c[1]}" customWidth="1"/>`).join('')}</cols><sheetData><row>${cols.map(c=>text(c[0],1)).join('')}</row>${data}</sheetData><autoFilter ref="A1:L${all.length+1}"/></worksheet>`;
+  const styles=`<styleSheet ${ns}><numFmts count="1"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Tahoma"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Tahoma"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1F4E79"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="4"><xf/><xf fontId="1" fillId="2" applyFont="1" applyFill="1"/><xf numFmtId="164" applyNumberFormat="1" applyAlignment="1"><alignment vertical="top"/></xf><xf applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf></cellXfs></styleSheet>`;
+  const blob=zip([
+    ['[Content_Types].xml',`<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${ct}sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${ct}worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="${ct}styles+xml"/></Types>`],
+    ['_rels/.rels',`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+    ['xl/workbook.xml',`<workbook ${ns} xmlns:r="${rel}"><sheets><sheet name="รายการนัด" sheetId="1" r:id="rId1"/></sheets></workbook>`],
+    ['xl/_rels/workbook.xml.rels',`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${rel}/styles" Target="styles.xml"/></Relationships>`],
+    ['xl/styles.xml',styles],['xl/worksheets/sheet1.xml',sheet]
+  ]);
+  if(/\bLine\//.test(navigator.userAgent))alert('ถ้าไฟล์ไม่ดาวน์โหลดใน LINE ต้องใช้ Chrome หรือ Safari (ข้อมูลในสองที่นี้เก็บแยกกัน)');
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='appointments-'+iso(new Date())+'.xlsx';
+  document.body.append(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+}
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button');if(!b)return;
+  if('xlsx' in b.dataset){saveXlsx();return}
+  if('jpg' in b.dataset){b.disabled=true;saveJpg().finally(()=>b.disabled=false);return}
+  if(b.dataset.go){view=b.dataset.go;if(view==='add'){view='edit';editId=null}}
+  else if(b.dataset.month)month=new Date(month.getFullYear(),month.getMonth()+ +b.dataset.month,1);
+  else if(b.dataset.edit){editId=b.dataset.edit;view='edit'}
+  else if('del' in b.dataset){if(!confirm('ลบรายการนี้ถาวร?')||!save(rows.filter(r=>r.id!==editId)))return;view='list'}
+  else if('export' in b.dataset){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(rows)],{type:'application/json'}));a.download='crm-backup-'+iso(new Date())+'.json';a.click();return}
+  else return;
+  render();
+});
+document.addEventListener('submit',e=>{
+  e.preventDefault();
+  const r=clean({...Object.fromEntries(new FormData(e.target)),id:editId});
+  if(!r.name||!r.adate)return alert('กรุณากรอกชื่อและวันนัด');
+  if(!save([...rows.filter(x=>x.id!==r.id),r]))return;
+  month=new Date(+r.adate.slice(0,4),+r.adate.slice(5,7)-1,1);view='cal';render();
+});
+document.addEventListener('change',async e=>{
+  if(e.target.name==='type'){
+    const t=e.target.value,f=e.target.form;
+    f.item.innerHTML=itemOptions(t,'');document.getElementById('itemLabel').textContent=itemLabel(t);
+    const st=document.getElementById('stay');st.hidden=st.disabled=t!=='stay';
+  }
+  else if(e.target.id==='filter'){filter=e.target.value;render()}
+  else if(e.target.id==='all'){showAll=e.target.checked;render()}
+  else if(e.target.id==='import'&&e.target.files[0]){
+    try{
+      const data=JSON.parse(await e.target.files[0].text()).map(clean);
+      const map=new Map([...rows,...data].map(r=>[r.id,r]));
+      if(confirm('นำเข้า '+data.length+' รายการ?')&&save([...map.values()])){view='list';render()}
+    }catch(x){alert('ไฟล์ไม่ถูกต้อง')}
+  }
+});
+// ----- เลือกตำแหน่งบนแผนที่ -----
+let libPromise;
+function loadScript(src){return new Promise((ok,no)=>{const x=document.createElement('script');x.src=src;x.onload=ok;x.onerror=()=>{x.remove();no()};document.head.append(x)})}
+function loadMapLib(){
+  if(!libPromise){
+    libPromise=GOOGLE_MAPS_KEY
+      ?loadScript('https://maps.googleapis.com/maps/api/js?key='+encodeURIComponent(GOOGLE_MAPS_KEY)+'&language=th&region=TH')
+      :(document.head.insertAdjacentHTML('beforeend','<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">'),loadScript('https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js'));
+    libPromise.catch(()=>libPromise=null);
+  }
+  return libPromise;
+}
+async function openPicker(input){
+  const m=input.value.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/);
+  let start=m?[+m[1],+m[2]]:[13.7563,100.5018];
+  const box=document.createElement('dialog');box.id='picker';
+  box.innerHTML='<p>เลื่อนแผนที่ให้หมุด 📍 ตรงกับตำแหน่งลูกค้า</p><div id="mapwrap"><div id="map"></div><span id="pin">📍</span></div><p><button type="button" id="ok" disabled>ใช้ตำแหน่งนี้</button> <button type="button" id="me">ตำแหน่งปัจจุบัน</button> <button type="button" id="cancel" class="del">ยกเลิก</button></p>';
+  document.body.append(box);box.showModal();
+  box.addEventListener('close',()=>box.remove());
+  box.querySelector('#cancel').onclick=()=>box.close();
+  try{await loadMapLib()}catch(e){alert('โหลดแผนที่ไม่ได้ กรุณาตรวจอินเทอร์เน็ต');box.close();return}
+  if(!box.isConnected)return;
+  const el=box.querySelector('#map');let center,move;
+  if(GOOGLE_MAPS_KEY){
+    const map=new google.maps.Map(el,{center:{lat:start[0],lng:start[1]},zoom:m?17:11,streetViewControl:false,gestureHandling:'greedy'});
+    map.addListener('click',e=>map.panTo(e.latLng));
+    center=()=>[map.getCenter().lat(),map.getCenter().lng()];
+    move=(a,b)=>{map.setCenter({lat:a,lng:b});map.setZoom(17)};
+  }else{
+    const map=L.map(el).setView(start,m?17:11);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap contributors',referrerPolicy:'strict-origin-when-cross-origin'}).addTo(map);
+    map.on('click',e=>map.panTo(e.latlng));
+    center=()=>{const c=map.getCenter().wrap();return [c.lat,c.lng]};
+    move=(a,b)=>map.setView([a,b],17);
+  }
+  const ok=box.querySelector('#ok');ok.disabled=false;
+  ok.onclick=()=>{input.value=center().map(n=>n.toFixed(6)).join(',');box.close()};
+  box.querySelector('#me').onclick=()=>{
+    if(!navigator.geolocation)return alert('เบราว์เซอร์นี้ไม่รองรับการหาตำแหน่ง');
+    navigator.geolocation.getCurrentPosition(p=>move(p.coords.latitude,p.coords.longitude),()=>alert('หาตำแหน่งไม่ได้ กรุณาอนุญาตการเข้าถึงตำแหน่ง (ต้องเปิดผ่าน https)'));
+  };
+}
+document.addEventListener('click',e=>{if(e.target.id==='pick')openPicker(document.getElementById('form').elements.location)});
+window.addEventListener('storage',()=>{load();if(view!=='edit')render()});
+load();render();
+</script>
+</body>
+</html>
